@@ -361,6 +361,14 @@ func Build(i *inst.Instance, p inst.Paths, rt Runtime) (*Plan, error) {
 	if err := i.Check(); err != nil {
 		return nil, err
 	}
+	// The launcher would report a missing or non-executable hook through
+	// twin_fail, but this is the last moment the person who configured it is
+	// looking at the instance rather than at a dialog after a click.
+	if i.Entrypoint != "" {
+		if err := inst.ValidateEntrypoint(p.Expand(i.Entrypoint)); err != nil {
+			return nil, err
+		}
+	}
 
 	plan := &Plan{
 		Paths:         p,
@@ -534,6 +542,7 @@ func RenderLauncher(i *inst.Instance, p inst.Paths, plan *Plan) ([]byte, error) 
 	// Pure-identity wrap: no sandbox, the program runs untouched. Saying so
 	// explicitly beats emitting a bubblewrap call that does nothing.
 	if plan.Bwrap == "" {
+		writeEntrypoint(&b, i, p)
 		writeExec(&b,
 			fmt.Sprintf("%s%s \"$@\"", shHome(p.Home, plan.Prog), progArgs(plan.ProgArgs)),
 			Sh("无法启动程序"), shHome(p.Home, plan.Prog))
@@ -661,6 +670,12 @@ func RenderLauncher(i *inst.Instance, p inst.Paths, plan *Plan) ([]byte, error) 
 	b.WriteString("    -- \"$self\" \"$@\" || code=$?\n")
 	b.WriteString("  exit \"$code\"\n")
 	b.WriteString("fi\n\n")
+
+	// Before the mount points, so a script that creates one of the paths can
+	// still decide its shape (mount_pair reads the disk), and after both re-entry
+	// branches above, so a launch that is already inside this instance's sandbox
+	// does not run it a second time.
+	writeEntrypoint(&b, i, p)
 
 	// Every mount point, both ends of every mapping, has to exist on the host
 	// before bwrap runs, and in the shape the mapping has: bwrap refuses to put a
@@ -798,6 +813,32 @@ func RenderLauncher(i *inst.Instance, p inst.Paths, plan *Plan) ([]byte, error) 
 		writeExec(&b, cmd.String(), Sh("无法启动 bwrap"), shHome(p.Home, plan.Bwrap))
 	}
 	return []byte(b.String()), nil
+}
+
+// writeEntrypoint emits the hook from `entrypoint`, if the definition has one.
+//
+// It runs on the host, before bubblewrap: the script is supposed to prepare
+// things the sandbox cannot see (a host-side lock file, a stale process, a
+// config fragment), and putting it inside the sandbox would make its effects
+// disappear with the namespace. The three variables are scoped to this one
+// command rather than exported, so they do not leak into the wrapped program's
+// environment; they are what the script has instead of arguments, because the
+// launcher has no idea what a particular hook would want to receive.
+//
+// A failure aborts the launch. "Best effort" would turn a hook that no longer
+// works into a program that starts with half its prerequisite missing — the
+// silent kind of failure this project spends most of its design refusing.
+func writeEntrypoint(b *strings.Builder, i *inst.Instance, p inst.Paths) {
+	if i.Entrypoint == "" {
+		return
+	}
+	ep := p.Expand(i.Entrypoint)
+	b.WriteString("# ── 启动前脚本 ──────────────────────────────────────────────────────────────\n")
+	b.WriteString("# 在 bwrap 之前、宿主机上执行：它能看见真实路径，也不受下面任何映射影响。\n")
+	b.WriteString("# TWIN_ID / TWIN_STATE / TWIN_TARGET 只给这一个进程，不导出给程序；非零退出即中止启动。\n")
+	fmt.Fprintf(b, "TWIN_ID=\"$ID\" TWIN_STATE=\"$STATE\" TWIN_TARGET=%s %s || twin_fail \"$?\" %s %s\n\n",
+		shHome(p.Home, p.Expand(i.Target)), Sh(ep),
+		Sh("启动前脚本失败："+i.Entrypoint), Sh(ep))
 }
 
 // writeExec renders the launcher's last command and the two lines that speak

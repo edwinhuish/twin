@@ -639,6 +639,7 @@ func cmdGen(p inst.Paths, args []string) int {
 		explain    = fs.Bool("explain", false, "打印完整说明（推导出的默认值、路径映射的修改粒度、规则模板）")
 		noTmpfs    = fs.Bool("no-tmpfs", false, "不把 /tmp 盖成空 tmpfs，改成在 bwrap.extras 里写一条 --bind /tmp /tmp（宿主那个，原地可写）—— X11 程序必须如此：--tmpfs /tmp 会砍掉 /tmp/.X11-unix/X0")
 		noTray     = fs.Bool("no-tray", false, "不要把这个实例的托盘图标指给 twin（写文件表还是宿主覆盖表见 tray_override 的说明；整机开关在 config.toml 的 defaults.tray_override）")
+		entrypoint = fs.String("entrypoint", "", "启动前脚本：在 bwrap 之前、宿主机上执行，非零退出则中止启动（脚本拿到 TWIN_ID / TWIN_STATE / TWIN_TARGET，不接收参数）。必须存在且可执行；~ 开头按本机 HOME 展开，其余相对路径按当前目录解析。默认空 = 不执行")
 	)
 	// Go's flag package has no aliases, so the documented `-o` is a second
 	// variable for the same setting; the two are reconciled before use rather
@@ -693,6 +694,24 @@ func cmdGen(p inst.Paths, args []string) int {
 	if code != exitOK {
 		return code
 	}
+	// A relative --entrypoint is resolved against the directory the command was
+	// run in, not against wherever the definition later lands: the user typed
+	// this path while standing here, and a definition written with -o elsewhere
+	// would otherwise point at a different file after a moment. ~ is expanded
+	// against this machine's HOME for the same reason `--icon` is.
+	entrypointPath := *entrypoint
+	if entrypointPath != "" && !filepath.IsAbs(entrypointPath) {
+		if entrypointPath == "~" || strings.HasPrefix(entrypointPath, "~/") {
+			entrypointPath = p.Expand(entrypointPath)
+		} else {
+			abs, err := filepath.Abs(entrypointPath)
+			if err != nil {
+				fail(fmt.Sprintf("--entrypoint %q 无法转成绝对路径：%v", entrypointPath, err))
+				return exitUsage
+			}
+			entrypointPath = abs
+		}
+	}
 	o := generate.Options{
 		Source:     pos[0],
 		ID:         *as,
@@ -705,6 +724,7 @@ func cmdGen(p inst.Paths, args []string) int {
 		Args:       bwrapTokens,
 		NoTmpfs:    *noTmpfs,
 		NoTray:     *noTray,
+		Entrypoint: entrypointPath,
 	}
 	// force is left out on purpose: it means "overwrite the file I asked for",
 	// and letting it also mean "yes, shadow that other program's desktop entry"

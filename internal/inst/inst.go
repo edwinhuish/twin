@@ -377,6 +377,19 @@ type Instance struct {
 	Target string
 	Source string
 
+	// Entrypoint is `entrypoint`: a script the launcher runs on the *host*
+	// before bubblewrap starts, so it can prepare files or clean up state that
+	// the sandbox itself cannot see. A non-zero exit aborts the launch — that is
+	// the same rule as every other failing step in the launcher, because a hook
+	// that fails silently turns "clicked and nothing happened" into a mystery.
+	//
+	// It runs after the re-entry guards (a launch that is already inside this
+	// instance's sandbox must not run it twice) and before the mount points are
+	// created, so it can still influence their shape. The script gets TWIN_ID,
+	// TWIN_STATE and TWIN_TARGET in its environment and no arguments; those
+	// variables are scoped to it and do not leak into the wrapped program.
+	Entrypoint string
+
 	// Args is `source.args`: the program's own arguments, appended to it in the
 	// order written.
 	//
@@ -787,6 +800,20 @@ func (i *Instance) Check() error {
 	if !filepath.IsAbs(i.Target) {
 		return fmt.Errorf("source.exec %q must be an absolute path", i.Target)
 	}
+	// A relative entrypoint would be a script whose meaning depends on the
+	// launcher's working directory — a directory nobody chose. Load resolves a
+	// relative spelling against the definition's own directory, so anything
+	// still relative here was built in Go; it is refused with the two spellings
+	// that do have a base.
+	if i.Entrypoint != "" {
+		if !IsResolvablePath(i.Entrypoint) {
+			return fmt.Errorf("entrypoint %q 不是绝对路径也不是 ~/ 开头：它是一份要在宿主机上执行的脚本，"+
+				"请写成绝对路径、~/ 开头，或相对这份定义所在的目录（后者读入时会被解析）", i.Entrypoint)
+		}
+		if strings.ContainsAny(i.Entrypoint, "\x00\n") {
+			return fmt.Errorf("entrypoint 的路径里有换行或 NUL —— 启动器没法把它当成一条命令执行")
+		}
+	}
 	// The entry's text has to come from *somewhere*, and the only place it can
 	// come from is that file: `install` copies it, and an empty key would send
 	// the copy to the instance directory itself (a path that is a directory,
@@ -940,6 +967,29 @@ func (i *Instance) Check() error {
 	return nil
 }
 
+// ValidateEntrypoint refuses a launch-time script that could not run, before
+// anything is installed. The launcher would report the same failure at launch
+// through twin_fail, but by then the only person who can act on it has already
+// clicked the icon and forgotten the click — which is exactly the failure twin
+// exists to move earlier.
+func ValidateEntrypoint(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("启动前脚本 %q 不存在：entrypoint 指向的是一份要在宿主机上执行的脚本，"+
+				"删掉这个键或写成存在的路径", path)
+		}
+		return fmt.Errorf("启动前脚本 %q：%w", path, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("启动前脚本 %q 是个目录：entrypoint 要的是能执行的脚本文件", path)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("启动前脚本 %q 没有执行位：chmod +x 它，或给它写一行 shebang 后再赋执行位", path)
+	}
+	return nil
+}
+
 // bwrapFDTokens are the bubblewrap options that consume an already-open file
 // descriptor. The launcher is exec'd by the desktop environment and owns no
 // descriptors beyond stdin/stdout/stderr, so any of these would fail at launch
@@ -1001,6 +1051,16 @@ func (i *Instance) toTree() (*yamlz.Tree, error) {
 		src.Set("args", []string{})
 	} else {
 		src.Set("args", i.Args)
+	}
+
+	// A top-level key rather than a member of `source` or `bwrap`: it is not the
+	// program and not a bwrap argument — it is what runs on the host just before
+	// the sandbox is built.
+	t.SetComment("entrypoint", "启动前脚本：在 bwrap 之前、宿主机上执行，非零退出就中止这次启动。\n"+
+		"脚本拿到 TWIN_ID / TWIN_STATE / TWIN_TARGET 三个环境变量，不接收参数；留空 = 不执行。\n"+
+		"路径写法同 source.exec（相对路径的基准是这份文件所在目录）；必须存在且可执行。")
+	if i.Entrypoint != "" {
+		t.Set("entrypoint", i.Entrypoint)
 	}
 
 	// What twin is overriding, in one node. The entry's *text* is not five keys
@@ -1301,6 +1361,10 @@ func Load(path string) (*Instance, error) {
 		// movable as a unit — and what Load and `gen` have to agree on, or gen
 		// would write one file and install would copy another.
 		DesktopOverride: resolvePath(base, ov.Str("desktop")),
+		// Relative to this definition like every other path in the file: a
+		// bundle (definition + script + program) then moves as a unit, while a
+		// hand-written absolute path stays exactly where it points.
+		Entrypoint: resolvePath(base, root.Str("entrypoint")),
 	}
 	// `source.args` is read strictly, like `bwrap.bind` and `bwrap.env`: a
 	// single string written where a list belongs (the shape a hand-edit takes)

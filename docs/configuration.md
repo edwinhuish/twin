@@ -76,7 +76,7 @@ profile.yml      （你正在编辑的那一份：gen 写，install / reinstall 
 ### 路径怎么写：绝对 / `~` / 环境变量 / 相对
 
 这些字段是路径：`bind` 的两侧、rules.d 里的 `tmpfs`、`profile.yml` 里的 `source.exec`、
-`source.desktop`、`override.desktop`、`override.icon.source`。它们接受这几种写法：
+`source.desktop`、`entrypoint`、`override.desktop`、`override.icon.source`。它们接受这几种写法：
 
 | 写法 | 基准 | 什么时候用 |
 |---|---|---|
@@ -87,7 +87,8 @@ profile.yml      （你正在编辑的那一份：gen 写，install / reinstall 
 
 变量只在会被原样交给 bwrap 的那三处生效：`bind` 的两侧、`bwrap.env` 的值、`bwrap.extras` 的
 token。它们由启动器在启动那一刻展开（启动器里的路径是双引号包着的，变量因此是活的）。
-`source.exec` / `override.*` 不在此列 —— 那几个键在 `install` 时就被解析成具体路径了。
+`source.exec` / `entrypoint` / `override.*` 不在此列 —— 前两个在 `install` / 读入时就被解析成
+具体路径了。
 
 twin 自己**不**展开变量：`install`/`reinstall` 建挂载点、按磁盘判断两端形态时看到的是字面量，
 所以变量写在映射的**目标端**或只读的源端最稳妥；可写的源端带变量时，那句 `mkdir` 会以字面量
@@ -300,7 +301,8 @@ bwrap 会以 `Can't create file at <目录>: Is a directory` 明说。私有侧�
 人读到它的时候正好在编辑它。下面这些表是同一份内容的查阅版。
 
 **四个节点，按"这是谁的话"分**：`source` 是这个程序在哪，`override` 是 twin 覆盖了什么，
-`isolation` 是它怎么跑，`bwrap` 是这一次 bwrap 调用拿到什么。旧的定义里那几节
+`isolation` 是它怎么跑，`bwrap` 是这一次 bwrap 调用拿到什么。顶层另有一个 `entrypoint`：
+它不是程序的一部分、也不是 bwrap 参数，而是启动之前宿主上的一段脚本。旧的定义里那几节
 （`exec` / `identity` / `desktop` / `icon` / `tray`）**一律指名报错并给出新位置**，不会被
 当成"没设置"读掉 —— 读成"没设置"会让两份定义各表一套，而终端上一个字都不说。
 
@@ -309,6 +311,14 @@ bwrap 会以 `Can't create file at <目录>: Is a directory` 明说。私有侧�
 | 键 | 说明 |
 |---|---|
 | `id` | 实例 id（= 桌面项基名 = 别名文件名 = 这个目录名） |
+| `entrypoint` | 启动前脚本：在 bwrap **之前**、**宿主机上**执行，非零退出就中止这次启动。脚本的 `TWIN_ID` / `TWIN_STATE` / `TWIN_TARGET` 三个环境变量只属于它，不导出给程序；它不接收参数。留空 = 不执行。路径写法同 `source.exec`，而且必须存在、是文件、有执行位（`gen` / `install` 就拒绝，不等启动时才报）。见下 |
+
+**`entrypoint` 为什么在宿主上、又在 bwrap 之前**：它要做的事（清理上一次的进程、写一份宿主机
+上的配置、准备好某个目录）恰恰是沙箱里看不见或带不走的那一半；放进沙箱，效果会随命名空间一起
+消失。它跑在**挂载点创建之前**，所以脚本建出来的路径会参与 `mount_pair` 的形态判断；跑在两道
+"已经在沙箱里"的判断**之后**，所以从实例自己的沙箱里再启动一次时它不会被执行第二遍（那次启动
+直接 exec 别名）。失败即中止，与启动器里其他每一步同一条规矩 —— 一个静默失败的钩子会把"点了
+没反应"变成一桩查不出来的悬案。
 
 ### `source`
 

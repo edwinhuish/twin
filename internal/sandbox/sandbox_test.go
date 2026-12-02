@@ -11,6 +11,73 @@ import (
 	"github.com/edwinhuish/twin/internal/sysx"
 )
 
+// The hook runs on the host and before the mount-point work: it is allowed to
+// create a path whose shape mount_pair then reads, and it must not run again
+// when a launch is already inside this instance's own sandbox (that early exit
+// is above this block in the rendered script).
+func TestLauncherRunsEntrypointBeforeMounts(t *testing.T) {
+	i := mountInstance()
+	script := filepath.Join(t.TempDir(), "prep.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	i.Entrypoint = script
+	p := inst.Paths{Home: "/home/edwin"}
+	plan, err := Build(i, p, Runtime{Bwrap: "/usr/bin/bwrap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := RenderLauncher(i, p, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(body)
+	want := `TWIN_ID="$ID" TWIN_STATE="$STATE" TWIN_TARGET=/opt/wechat/wechat ` + script +
+		` || twin_fail "$?" 启动前脚本失败：` + script + ` ` + script + "\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("launcher is missing the entrypoint invocation %q:\n%s", want, got)
+	}
+	if ep, mp := strings.Index(got, want), strings.Index(got, "mount_point dir "); ep < 0 || mp < 0 || ep > mp {
+		t.Errorf("entrypoint should run before the mount points (entrypoint at %d, mount at %d):\n%s", ep, mp, got)
+	}
+}
+
+// level none has no re-entry guards and no mounts, but it still has a launcher
+// and therefore still has the hook.
+func TestLauncherRunsEntrypointWithoutASandbox(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "prep.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	i := passthroughInstance()
+	i.Level = inst.LevelNone
+	i.Root = ""
+	i.Extras = nil
+	i.Entrypoint = script
+	p := inst.Paths{Home: "/home/edwin"}
+	plan, err := Build(i, p, Runtime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := RenderLauncher(i, p, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "启动前脚本失败："+script) {
+		t.Errorf("level=none launcher is missing the entrypoint hook:\n%s", body)
+	}
+}
+
+// A hook that cannot run is refused while the user is still looking at the
+// instance, not only by a dialog after the next click.
+func TestBuildRefusesAnUnrunnableEntrypoint(t *testing.T) {
+	i := mountInstance()
+	i.Entrypoint = filepath.Join(t.TempDir(), "missing.sh")
+	if _, err := Build(i, inst.Paths{Home: "/home/edwin"}, Runtime{Bwrap: "/usr/bin/bwrap"}); err == nil {
+		t.Error("Build accepted a missing entrypoint")
+	}
+}
+
 // The launcher has to follow the user, not the machine the instance was
 // generated on: everything under HOME must come out as "$HOME/...". The
 // boundary matters — a sibling directory like /home/edwin2 is a different home.

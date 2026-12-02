@@ -206,6 +206,30 @@ func TestPlanDerivesFromSource(t *testing.T) {
 	}
 }
 
+func TestPlanCarriesEntrypoint(t *testing.T) {
+	clearLocale(t, "zh_CN.UTF-8")
+	p := inst.Paths{Home: t.TempDir()}
+	script := filepath.Join(t.TempDir(), "prep.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	it, _, err := Plan(p, Options{Entrypoint: script}, wechatInspection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.Entrypoint != script {
+		t.Errorf("entrypoint = %q, want %q", it.Entrypoint, script)
+	}
+}
+
+func TestPlanRefusesAMissingEntrypoint(t *testing.T) {
+	clearLocale(t, "zh_CN.UTF-8")
+	p := inst.Paths{Home: t.TempDir()}
+	if _, _, err := Plan(p, Options{Entrypoint: filepath.Join(t.TempDir(), "missing.sh")}, wechatInspection()); err == nil {
+		t.Error("Plan accepted a missing entrypoint")
+	}
+}
+
 // An unmatched locale must fall back to the ASCII Name rather than borrow a
 // Name[zh_CN] it has no business showing.
 func TestPlanFallsBackToASCIIName(t *testing.T) {

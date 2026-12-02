@@ -33,6 +33,10 @@ type Options struct {
 	BadgeStyle string
 	Level      inst.Level
 	Tmpfs      []string
+	// Entrypoint is `entrypoint`: a host-side script the launcher runs before
+	// bubblewrap. It is an intent about this instance (it lands in profile.yml),
+	// so it belongs on `gen` and nowhere on `install` — install reads the file.
+	Entrypoint string
 	// Cfg is the environment layer. A nil value means "built-in defaults",
 	// which is what `twin reinstall` uses: replaying a snapshot must not depend on a
 	// file the user may have edited since (设计 §3.5 rule three).
@@ -264,6 +268,14 @@ func Plan(p inst.Paths, o Options, insp *Inspection) (*inst.Instance, []Derivati
 	if err := inst.ValidateID(id); err != nil {
 		return nil, nil, err
 	}
+	// Refuse it here rather than at launch: `gen` is the step the user is
+	// expected to read, and a typo in a script path would otherwise surface as a
+	// dialog after a click, long after this command's output scrolled away.
+	if o.Entrypoint != "" {
+		if err := inst.ValidateEntrypoint(p.Expand(o.Entrypoint)); err != nil {
+			return nil, nil, err
+		}
+	}
 	seq := seqOf(id)
 
 	// Level: CLI > rules.d > config.toml > built-in. Each layer names its
@@ -323,6 +335,7 @@ func Plan(p inst.Paths, o Options, insp *Inspection) (*inst.Instance, []Derivati
 		BadgeStyle: firstNonEmpty(o.BadgeStyle, cfg.Defaults.BadgeStyle, icon.StyleCorner),
 		Level:      level,
 		NestedNS:   insp.Traits.NeedsNestedNS,
+		Entrypoint: o.Entrypoint,
 	}
 
 	// A program that builds a sandbox of its own needs a bubblewrap that can

@@ -102,6 +102,19 @@ func Run(i *inst.Instance, p inst.Paths) *Report {
 		add("source.exec", StatusOK, i.Target, "")
 	}
 
+	// The hook is not an artefact twin owns, but a launch fails without it — and
+	// that failure would otherwise only appear after the next click. Read the
+	// path as the launcher will, through Paths.Expand, so `~/` means this machine.
+	if i.Entrypoint != "" {
+		entry := p.Expand(i.Entrypoint)
+		if err := inst.ValidateEntrypoint(entry); err != nil {
+			add("启动前脚本", StatusFail, err.Error(),
+				fmt.Sprintf("修好 %s，或改实例定义里的 entrypoint 后 twin reinstall %s", entry, i.ID))
+		} else {
+			add("启动前脚本", StatusOK, entry, "")
+		}
+	}
+
 	if i.Level.Renames() {
 		if sysx.Exists(i.AliasPath()) {
 			add("别名只在命名空间内", StatusWarn,

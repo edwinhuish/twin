@@ -20,6 +20,7 @@ func base() *Instance {
 		BadgeStyle:      "corner",
 		TrayOverride:    true,
 		Level:           LevelAlias,
+		Entrypoint:      "/usr/local/bin/twin-pre.sh",
 		// The program's own arguments: one line per argument group, like
 		// `bwrap.extras`, and one token keeps a `~`. Nothing resolves it —
 		// `~` and `$HOME` are left for the launching shell — so what matters
@@ -124,6 +125,9 @@ func TestRenderLoadRoundTrip(t *testing.T) {
 		out.BadgeStyle != in.BadgeStyle || out.TrayOverride != in.TrayOverride {
 		t.Errorf("override lost: %+v", out)
 	}
+	if out.Entrypoint != in.Entrypoint {
+		t.Errorf("entrypoint lost: %q, want %q", out.Entrypoint, in.Entrypoint)
+	}
 	// The root is one word and has to come back as that word: it decides which
 	// mount the whole sandbox is laid on, and reading it back as "nothing said"
 	// would silently drop the mount (Check then refuses the definition, so the
@@ -152,8 +156,36 @@ func TestRenderLoadRoundTrip(t *testing.T) {
 	}
 }
 
-// loadRender does the two steps a human does: it writes a definition into the
-// given directory, reads it back, and renders it again. It returns both the
+// A relative `entrypoint` gets the same base as every other path in the file:
+// the definition's own directory. It is the one rule that lets a bundle carry
+// its hook along, and Load is the only place that may apply it.
+func TestLoadResolvesRelativeEntrypoint(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ProfileName)
+	if err := os.WriteFile(path, []byte("id: wechat2\nentrypoint: ./prep.sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	it, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "prep.sh"); it.Entrypoint != want {
+		t.Errorf("entrypoint = %q, want %q", it.Entrypoint, want)
+	}
+}
+
+// A relative path that was *not* resolved by Load came from Go, and would be
+// resolved by the shell against the launcher's working directory — a directory
+// nobody chose.
+func TestCheckRefusesRelativeEntrypoint(t *testing.T) {
+	it := base()
+	it.Entrypoint = "prep.sh"
+	if err := it.Check(); err == nil {
+		t.Error("Check accepted a relative entrypoint")
+	}
+}
+
+// loadRender does the two steps a human does: it writes a definition into the// given directory, reads it back, and renders it again. It returns both the
 // value and the second document, so a test can say which bytes must not move
 // between the two.
 func loadRender(t *testing.T, dir string, data []byte) (*Instance, []byte) {
